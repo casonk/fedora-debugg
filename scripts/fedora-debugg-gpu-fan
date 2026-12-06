@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Hold the NVIDIA GPU fans to a temperature curve, and check that each fan spins.
+
+  status            fan speeds, RPM and control mode (no root needed)
+  curve [--temp C]  print the curve, or the speed it gives at C degrees
+  run               apply the curve until stopped (root; this is the service)
+  restore           give the fans back to the driver's own control (root)
+  test              spin each fan up alone and report whether it turns (root)
+
+The driver's own control keeps running if this is never started. While ``run``
+holds the fans, stopping it for any reason, even a crash, restores the driver's
+control (the unit runs ``restore`` after it stops), and a curve that does not
+reach 100 % by 80 C is refused. Talks to NVML through ctypes: no packages.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import signal
+import sys
+import time
+
+CONF = "/etc/fedora-debugg/gpu-fan.conf"
+DEFAULT_CURVE = "40:40,50:50,60:65,65:75,70:85,75:100"
+MIN_PCT, MAX_PCT = 30, 100  # the card's own range
+FULL_BY_C = 80
+HOLD_S = 45.0  # a lower speed waits this long after the last higher one
+FAKE = os.environ.get("FEDORA_DEBUGG_FAN_FAKE")  # tests: a JSON file standing in for the card
+
+
+class FanError(Exception):
+    pass
+
+
+def parse_curve(text: str) -> list[tuple[float, int]]:
+    try:
+        points = [(float(t), int(s)) for t, s in (p.split(":") for p in text.split(",") if p.strip())]
+    except ValueError as exc:
+        raise FanError(f"the curve must look like 40:40,60:65,75:100: {exc}") from exc
+    if not points:
+        raise FanError("the curve is empty")
+    for (t1, s1), (t2, s2) in zip(points, points[1:]):
+        if t2 <= t1 or s2 < s1:
+            raise FanError("curve points must rise in temperature and never fall in speed")
+    if any(not MIN_PCT <= s <= MAX_PCT for _t, s in points):
+        raise FanError(f"speeds must be {MIN_PCT}-{MAX_PCT} %")
+    if not any(t <= FULL_BY_C and s == MAX_PCT for t, s in points):
+        raise FanError(f"the curve must reach {MAX_PCT} % by {FULL_BY_C} C")
+    return points
+
+
+def speed_for(points: list[tuple[float, int]], temp: float) -> int:
+    if temp <= points[0][0]:
+        return points[0][1]
+    for (t1, s1), (t2, s2) in zip(points, points[1:]):
+        if temp <= t2:
+            return round(s1 + (s2 - s1) * (temp - t1) / (t2 - t1))
+    return points[-1][1]
+
+
+def read_config(path: str = CONF) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        for line in open(path):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip().strip('"')
+    except OSError:
+        pass
+    return values
+
+
+class Card:
+    """The NVML calls this needs, for card 0."""
+
+    def __init__(self) -> None:
+        try:
+            self.lib = ctypes.CDLL("libnvidia-ml.so.1")
+        except OSError as exc:
+            raise FanError(f"the NVIDIA management library is not available: {exc}") from exc
+        self._check(self.lib.nvmlInit_v2(), "init")
+        self.handle = ctypes.c_void_p()
+        self._check(self.lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(self.handle)), "device")
+
+    def _check(self, code: int, what: str) -> None:
+        if code == 4:
+            raise FanError(f"{what}: permission denied (run as root)")
+        if code:
+            raise FanError(f"{what}: NVML error {code}")
+
+    def _get(self, function, what: str, *args) -> int:
+        value = ctypes.c_uint()
+        self._check(function(self.handle, *args, ctypes.byref(value)), what)
+        return value.value
+
+    def count(self) -> int:
+        return self._get(self.lib.nvmlDeviceGetNumFans, "fan count")
+
+    def temp(self) -> float:
+        return float(self._get(self.lib.nvmlDeviceGetTemperature, "temperature", 0))
+
+    def speed(self, fan: int) -> int:
+        return self._get(self.lib.nvmlDeviceGetFanSpeed_v2, "fan speed", fan)
+
+    def target(self, fan: int) -> int:
+        return self._get(self.lib.nvmlDeviceGetTargetFanSpeed, "fan target", fan)
+
+    def policy(self, fan: int) -> int:
+        return self._get(self.lib.nvmlDeviceGetFanControlPolicy_v2, "fan policy", fan)
+
+    def rpm(self, fan: int) -> int:
+        class Info(ctypes.Structure):
+            _fields_ = [("version", ctypes.c_uint), ("fan", ctypes.c_uint), ("speed", ctypes.c_uint)]
+
+        info = Info(ctypes.sizeof(Info) | (1 << 24), fan, 0)
+        self._check(self.lib.nvmlDeviceGetFanSpeedRPM(self.handle, ctypes.byref(info)), "fan rpm")
+        return info.speed
+
+    def hold(self, fan: int, pct: int) -> None:
+        self._check(self.lib.nvmlDeviceSetFanControlPolicy(self.handle, fan, 1), "fan policy")
+        self._check(self.lib.nvmlDeviceSetFanSpeed_v2(self.handle, fan, pct), "set fan speed")
+
+    def release(self, fan: int) -> None:
+        self._check(self.lib.nvmlDeviceSetFanControlPolicy(self.handle, fan, 0), "fan policy")
+        self._check(self.lib.nvmlDeviceSetDefaultFanSpeed_v2(self.handle, fan), "default fan speed")
+
+
+class FakeCard:
+    """A card kept in a JSON file: {"temp": 70, "fans": [{"speed": 0, "responsive": false}, ...]}."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def _load(self) -> dict:
+        return json.load(open(self.path))
+
+    def _save(self, data: dict) -> None:
+        json.dump(data, open(self.path, "w"))
+
+    def count(self) -> int:
+        return len(self._load()["fans"])
+
+    def temp(self) -> float:
+        return float(self._load()["temp"])
+
+    def speed(self, fan: int) -> int:
+        return int(self._load()["fans"][fan]["speed"])
+
+    def target(self, fan: int) -> int:
+        return int(self._load()["fans"][fan].get("target", 30))
+
+    def policy(self, fan: int) -> int:
+        return int(self._load()["fans"][fan].get("policy", 0))
+
+    def rpm(self, fan: int) -> int:
+        item = self._load()["fans"][fan]
+        return int(item["speed"] * 25) if item.get("responsive", True) else 0
+
+    def hold(self, fan: int, pct: int) -> None:
+        data = self._load()
+        data["fans"][fan].update(speed=pct, policy=1)
+        data.setdefault("calls", []).append(["hold", fan, pct])
+        self._save(data)
+
+    def release(self, fan: int) -> None:
+        data = self._load()
+        data["fans"][fan].update(speed=data["fans"][fan].get("auto", 30), policy=0)
+        data.setdefault("calls", []).append(["release", fan])
+        self._save(data)
+
+
+def open_card():
+    return FakeCard(FAKE) if FAKE else Card()
+
+
+def status(card, out=sys.stdout) -> int:
+    print(f"GPU {card.temp():.0f} C", file=out)
+    for fan in range(card.count()):
+        speed, rpm, target = card.speed(fan), card.rpm(fan), card.target(fan)
+        mode = "held by fedora-debugg" if card.policy(fan) == 1 else "driver control"
+        note = ""
+        if rpm == 0 and max(speed, target) > 0:
+            note = "  <- reports no rotation"
+        elif rpm == 0:
+            note = "  (stopped)"
+        print(f"fan {fan}: {speed}% (target {target}%), {rpm} RPM, {mode}{note}", file=out)
+    return 0
+
+
+def release_all(card, out=sys.stdout) -> int:
+    failed = 0
+    for fan in range(card.count()):
+        try:
+            card.release(fan)
+        except FanError as exc:
+            print(f"fan {fan}: {exc}", file=sys.stderr)
+            failed = 1
+    if not failed:
+        print("the driver controls the fans again", file=out)
+    return failed
+
+
+def run(card, points, interval: float, *, once: bool = False, clock=time.monotonic, sleep=time.sleep) -> int:
+    stopping = False
+
+    def stop(_signum, _frame) -> None:
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    current, raised = 0, float("-inf")
+    try:
+        while not stopping:
+            temp = card.temp()
+            wanted = speed_for(points, temp)
+            now = clock()
+            if wanted >= current:
+                raised = now
+            elif now - raised < HOLD_S:
+                wanted = current  # cooling: do not drop at once
+            for fan in range(card.count()):
+                card.hold(fan, wanted)  # every pass: it also takes back a fan someone released
+            if wanted != current:
+                print(f"{temp:.0f} C: fans {current or 'driver'} -> {wanted}%", flush=True)
+                current = wanted
+            if once:
+                break
+            sleep(interval)
+    except FanError as exc:
+        print(f"stopping: {exc}", file=sys.stderr)
+        release_all(card)
+        return 1
+    if not once:
+        release_all(card)
+    return 0
+
+
+def test(card, seconds: float, pct: int, *, sleep=time.sleep) -> int:
+    """Spin each fan up alone: a fan that reads 0 RPM at full speed does not turn."""
+    results, code = [], 0
+    try:
+        for fan in range(card.count()):
+            before = card.rpm(fan)
+            card.hold(fan, pct)
+            peak, waited = 0, 0.0
+            while True:  # at least one reading, then one every few seconds
+                sleep(min(3.0, max(seconds - waited, 0.0)))
+                waited += 3.0
+                peak = max(peak, card.rpm(fan))
+                if waited >= seconds:
+                    break
+            results.append((fan, before, peak))
+    finally:
+        release_all(card)
+    for fan, before, peak in results:
+        verdict = "turns" if peak > 0 else "DOES NOT TURN"
+        if peak == 0:
+            code = 1
+        print(f"fan {fan}: {before} RPM before, {peak} RPM at {pct}% -> {verdict}")
+    if code:
+        print("A fan that reads 0 RPM at full speed is stopped, unplugged or failed: check it by eye.")
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", default=CONF)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status")
+    curve_parser = sub.add_parser("curve")
+    curve_parser.add_argument("--temp", type=float)
+    run_parser = sub.add_parser("run")
+    run_parser.add_argument("--interval", type=float)
+    run_parser.add_argument("--once", action="store_true", help="apply the curve once and exit")
+    sub.add_parser("restore")
+    test_parser = sub.add_parser("test")
+    test_parser.add_argument("--seconds", type=float, default=15.0)
+    test_parser.add_argument("--speed", type=int, default=100)
+    args = parser.parse_args(argv)
+    try:
+        config = read_config(args.config)
+        points = parse_curve(config.get("GPU_FAN_CURVE", DEFAULT_CURVE))
+        if args.command == "curve":
+            if args.temp is not None:
+                print(speed_for(points, args.temp))
+            else:
+                print(",".join(f"{t:g}:{s}" for t, s in points))
+            return 0
+        card = open_card()
+        if args.command == "status":
+            return status(card)
+        if args.command == "restore":
+            return release_all(card)
+        if args.command == "test":
+            if not MIN_PCT <= args.speed <= MAX_PCT:
+                raise FanError(f"--speed must be {MIN_PCT}-{MAX_PCT}")
+            return test(card, args.seconds, args.speed)
+        interval = args.interval or float(config.get("GPU_FAN_INTERVAL_S", "3"))
+        return run(card, points, interval, once=args.once)
+    except FanError as exc:
+        print(f"fedora-debugg-gpu-fan: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

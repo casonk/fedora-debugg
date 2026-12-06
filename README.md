@@ -105,6 +105,30 @@ systemd (used by the tests).
 Tachometer's host samples record GPU temperature and fan speed, so the effect
 of the cap shows up on its dashboard.
 
+## NVIDIA GPU Fan Curve
+
+The driver's own fan control can be slow to ramp up, and a card whose fan does not
+turn needs the other one to start early. To hold the fans to a curve of your own:
+
+```bash
+sudo ./scripts/install_gpu_fan.sh --test    # spin each fan up alone: does it turn?
+sudo ./scripts/install_gpu_fan.sh           # install the service and start it
+sudo ./scripts/install_gpu_fan.sh --curve 40:45,55:60,65:80,72:100
+```
+
+`--test` stops the service if it runs, takes each fan to 100% in turn for 15 seconds,
+reports its RPM (a fan that reads 0 RPM at full speed is stopped, unplugged or
+failed), and gives the fans back. The installer copies `scripts/fedora-debugg-gpu-fan`
+root-owned to `/usr/local/sbin`, writes the curve to `/etc/fedora-debugg/gpu-fan.conf`
+(`GPU_FAN_CURVE`, temperature:percent points, linear between them) and enables
+`fedora-debugg-gpu-fan.service`, which re-applies the curve every 3 seconds and waits
+45 seconds before lowering a speed. A curve must reach 100% by 80 C and stay inside
+the card's 30-100% range. The unit runs `restore` after it stops for any reason,
+so the driver takes the fans back after a stop or a crash; if installing does not
+leave the fans held, it rolls back. `--dry-run` shows the changes without making them,
+and `--uninstall` removes everything. Without root, `fedora-debugg-gpu-fan status`
+shows each fan's speed, RPM and mode.
+
 ### Changing limiters from tachometer
 
 Tachometer's `/thermal` page can set the GPU power cap and the tuned profile
