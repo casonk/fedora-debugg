@@ -1,0 +1,17 @@
+[Unit]
+Description=Hold the NVIDIA GPU fans to a temperature curve (fedora-debugg)
+Documentation=file:///etc/fedora-debugg/gpu-fan.conf
+After=nvidia-persistenced.service
+Wants=nvidia-persistenced.service
+ConditionPathExists=/usr/local/sbin/fedora-debugg-gpu-fan
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/fedora-debugg-gpu-fan run
+# Runs after any stop, even a crash or a kill: the driver takes the fans back.
+ExecStopPost=/usr/local/sbin/fedora-debugg-gpu-fan restore
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
