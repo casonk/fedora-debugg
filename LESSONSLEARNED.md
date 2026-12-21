@@ -12,6 +12,8 @@ Unlike `CHATHISTORY.md`, this file should keep only reusable lessons that should
 
 ## Lessons
 
+- Evaluate GPU power-cap changes with workload-matched samples (for example, readings at or above 90% of each configured cap), not whole-period medians. Different GPU-active duty cycles can make the lower-cap period look busier even when its actual near-cap draw falls as intended; treat temperature improvement as a separate conclusion requiring several days of comparable samples.
+
 - Host-facing security/tooling tests must account for ambient binaries already
   installed on the workstation. If a test inspects command presence with
   `command -v`, either fully isolate `PATH` or write expectations that remain
