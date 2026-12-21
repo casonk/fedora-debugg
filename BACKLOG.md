@@ -12,6 +12,16 @@ Mark items `[x]` when complete and move them to Done.
 
 - [ ] [manual:2026-12-05] **Fix GPU fan 0 (RTX 3090): it does not turn.** `sudo scripts/install_gpu_fan.sh --test` (2026-12-05) held fan 0 at 100% for 15 s and read 0 RPM, while fan 1 went from 1,139 to 2,952 RPM; tachometer shows fan 0 at 0% in all ~8,000 samples since 2026-11-05, including 85-89 C. Next: look at the card with the case open and spin the fan 0 blades by hand; check its connector on the card; if it is seized or dead, replace the fan (or the card's fan assembly) rather than live with one fan on a 250 W card. Until then `fedora-debugg-gpu-fan.service` runs fan 1 on a steeper curve: `sudo scripts/install_gpu_fan.sh --curve 40:50,50:60,58:75,65:90,70:100`. After the repair, re-run `--test`, then go back to the default curve with `--curve 40:40,50:50,60:65,65:75,70:85,75:100` and compare temperatures in tachometer's `/thermal` page. Files: `scripts/install_gpu_fan.sh`, `scripts/fedora-debugg-gpu-fan`.
 
+- [ ] [bug-sweep:2026-11-29] **High — fail closed when the DNF blocker probe itself fails.**
+  `scripts/detect_dnf_upgrade_blockers.sh:66-118` exits 0 whenever it parses no blocker line, even when DNF is missing
+  or exits nonzero; `_upgrade` treats only status 1 as blocked and proceeds with the unattended upgrade
+  (`scripts/host_update.py:278-286`). Preserve a distinct probe-error status, stop the upgrade on any unexpected status,
+  and test missing/failed DNF separately from a clean no-blocker result.
+- [ ] [bug-sweep:2026-11-29] **Medium — redact and protect reboot-rating error history.**
+  Raw DNF/RPM error strings are written to `ratings.jsonl` and the file is forced to mode 0644
+  (`scripts/host_update.py:166-241`); an authenticated repository URL in a synthetic error is retained verbatim, exposing
+  credentials to other local users. Apply the portfolio secret redactor (or store structured safe error metadata), use
+  owner-only mode, and test credential-bearing URLs and token-shaped stderr.
 - [ ] [manual:2026-11-27] Classify unrated reboot requirements after the fact: once `ratings.jsonl` has `unknown` or advisory-less records, look their logged versions up again, append the result as a new record (never rewrite the original), and report how often waiting two days was the wrong call.
 - [ ] [manual:2026-10-15] **Ask GitHub Support to purge pre-rewrite commits** — this
   repository's published history was rewritten (most recently on 2026-10-15,
