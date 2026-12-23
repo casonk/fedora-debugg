@@ -39,6 +39,7 @@ Mark items `[x]` when complete and move them to Done.
 
 ## Done
 
+- [x] [manual:2026-12-23] **Run CI jobs only when relevant files change.** No change needed: CI here is short lint or validation, so a detection job would cost as much as it skips.
 - [x] [bug-sweep:2026-11-29] **High — DNF blocker probe failed open.** The probe now exits 2 when `dnf` is missing or errors, and the updater stops on any status other than 0.
 
 - [x] [bug-sweep:2026-11-29] **Medium — reboot-rating error history leaked credentials.** dnf/rpm output is redacted before it is stored, and `ratings.jsonl` is mode 0600 (existing files are tightened).
