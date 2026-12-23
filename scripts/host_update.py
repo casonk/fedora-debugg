@@ -156,8 +156,28 @@ def count_pending(dnf: str) -> int:
     return len([line for line in out.stdout.splitlines() if line.strip()]) if out.returncode == 0 else 0
 
 
+# dnf and rpm errors can quote repository URLs and headers that carry credentials.
+SECRET_PATTERNS = (
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL), ""),
+    (re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^\s/]*@", re.IGNORECASE), r"\1"),  # URL userinfo
+    (re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s?#]*\?)\S+", re.IGNORECASE), r"\1"),  # URL query
+    (re.compile(r"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE), r"\1 "),
+    (re.compile(r"""(\b[\w.-]*(?:secret|token|passw(?:or)?d|api[_-]?key|credential)[\w.-]*["']?\s*[:=]\s*["']?)"""
+                r"""[^\s"',;&]+""", re.IGNORECASE), r"\1"),
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|AIza)[A-Za-z0-9_-]{16,}"), ""),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), ""),  # JWT
+)  # fmt: skip
+
+
+def redact(text: str) -> str:
+    for pattern, keep in SECRET_PATTERNS:
+        text = pattern.sub(keep + "[REDACTED]", text)
+    return text
+
+
 def tail(text: str, lines: int = 12) -> str:
-    return "\n".join(text.strip().splitlines()[-lines:])
+    """The last lines of a command's output, redacted first so a cut cannot split a secret."""
+    return "\n".join(redact(text).strip().splitlines()[-lines:])
 
 
 # -- urgency ----------------------------------------------------------------------------
@@ -242,9 +262,9 @@ def append_rating(state_dir: Path, record: dict) -> None:
     """Add one line to the rating history. A failure is reported and never fails the update."""
     path = state_dir / "ratings.jsonl"
     try:
-        with open(path, "a", encoding="utf-8") as history:
+        with open(path, "a", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as history:
+            os.fchmod(history.fileno(), 0o600)  # owner-only: it quotes dnf and rpm errors
             history.write(json.dumps(record, sort_keys=True) + "\n")
-        path.chmod(0o644)  # world-readable like state.json, for later classification
     except OSError as exc:
         print(f"warning: rating not logged to {path}: {exc}", file=sys.stderr)
 
@@ -270,7 +290,18 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         return _upgrade(args, state_dir)
 
 
+def protect_history(state_dir: Path) -> None:
+    """Tighten a rating history that an older version left world-readable."""
+    path = state_dir / "ratings.jsonl"
+    try:
+        if path.is_file():
+            path.chmod(0o600)
+    except OSError as exc:
+        print(f"warning: could not protect {path}: {exc}", file=sys.stderr)
+
+
 def _upgrade(args: argparse.Namespace, state_dir: Path) -> int:
+    protect_history(state_dir)
     state = load_state(state_dir)
     mode = resolve_mode(args.mode)
     state.update(checked_at=stamp(), mode=mode)
@@ -283,6 +314,11 @@ def _upgrade(args: argparse.Namespace, state_dir: Path) -> int:
         save_state(state_dir, state)
         print("blocked: a dependency conflict prevents the upgrade")
         return 2
+    if blockers.returncode != 0:  # the probe could not tell: never upgrade on a guess
+        state.update(outcome="failed", detail=tail(blockers.stdout + blockers.stderr, 14), upgraded=0)
+        save_state(state_dir, state)
+        print(f"failed: the blocker probe exited {blockers.returncode}")
+        return 1
 
     pending_advisories = query_advisories(args.dnf, "--updates")
     before = count_pending(args.dnf)

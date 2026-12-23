@@ -249,7 +249,7 @@ update needs one and the machine is idle. Part of the portfolio's "stay current 
 
 | Piece | Runs as | What it does |
 |---|---|---|
-| `fedora-debugg-host-update.timer` (03:15) | root | `dnf upgrade` (`--security` daily, full on Sunday). Runs `detect_dnf_upgrade_blockers.sh` first and changes nothing if a dependency conflict would block the upgrade. Records what changed and whether a reboot is now required (`dnf needs-restarting -r`). |
+| `fedora-debugg-host-update.timer` (03:15) | root | `dnf upgrade` (`--security` daily, full on Sunday). Runs `detect_dnf_upgrade_blockers.sh` first and changes nothing if a dependency conflict would block the upgrade; it also changes nothing if that check itself fails. Records what changed and whether a reboot is now required (`dnf needs-restarting -r`). |
 | `fedora-debugg-host-reboot.timer` (04:30) | root | If a reboot is required: a routine one waits two calendar days (see below), an urgent one does not. Either way it defers while `dnf`/`rpm`/`podman build`/rotation/restic/ffmpeg/pytest are running or the load is high, otherwise schedules `shutdown -r +360` (a 6-hour grace). After 7 days overdue it overrides the busy/load guards. A missed window is skipped, not replayed at the next boot. |
 | `config/clockwork/host-update-notify.toml.template` (hourly) | you | Alerts through shock-relay: blocked or failed upgrade, a routine reboot's planned date, a scheduled reboot (with the full-path commands to approve it now, `/usr/bin/sudo /usr/sbin/shutdown -r now`, or cancel it, `/usr/bin/sudo /usr/sbin/shutdown -c`), reboot held or overdue, firmware updates offered by fwupd (reported, never applied), and a completed reboot together with whether `luks-volumes.service` came back. Once per distinct condition. |
 
@@ -276,7 +276,7 @@ Later updates do not push a routine date back, an urgent update brings it forwar
 requirement. `--urgent-severities` on the `upgrade` subcommand changes the threshold.
 
 **Rating history.** Each time the upgrade job rates a requirement it appends one JSON line to
-`/var/lib/fedora-debugg/host-update/ratings.jsonl` (world-readable, never rewritten): the time, mode and
+`/var/lib/fedora-debugg/host-update/ratings.jsonl` (root-only, mode 0600, never rewritten; recognised credentials in errors are redacted): the time, mode and
 running kernel, the rating, each package that needs the reboot with the versions installed since boot, their
 advisories at every severity (`source` says whether the advisory was pending before the upgrade or matches an
 installed version), and any query errors. `errors` explains an `unknown` rating; a `routine` package with no

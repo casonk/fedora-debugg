@@ -20,6 +20,9 @@ cat >"${MOCK}/dnf" <<'DNF'
 echo "$*" >>"${MOCK_LOG}"
 case "$1" in
   update)
+    if [ "${MOCK_PROBE_FAIL:-0}" = 1 ]; then
+      echo "Failed to download metadata from https://user:pw-probe@repo.invalid/x"; exit 1
+    fi
     if [ "${MOCK_BLOCK:-0}" = 1 ]; then
       echo "Problem: installed package ttyd-1.7.7-7.fc43.x86_64 requires libwebsockets.so.20()(64bit), but none of the providers can be installed"
       exit 1
@@ -64,7 +67,7 @@ new_case() {  # new_case NAME PENDING
   CASE="${TMP_DIR}/$1"; mkdir -p "${CASE}"
   export MOCK_LOG="${CASE}/dnf.log" MOCK_PENDING_FILE="${CASE}/pending" STATE="${CASE}/state"
   echo "$2" >"${MOCK_PENDING_FILE}"; : >"${MOCK_LOG}"
-  unset MOCK_BLOCK MOCK_FAIL MOCK_REBOOT MOCK_FW FEDORA_DEBUGG_LOAD
+  unset MOCK_PROBE_FAIL MOCK_BLOCK MOCK_FAIL MOCK_REBOOT MOCK_FW FEDORA_DEBUGG_LOAD
   unset MOCK_URGENT_PENDING MOCK_URGENT_INSTALLED MOCK_ADVISORY_FAIL MOCK_RPM_ROWS MOCK_SEVERITY
 }
 upgrade() { python3 "${HU}" --state-dir "${STATE}" upgrade --dnf "${MOCK}/dnf" --rpm "${MOCK}/rpm" --fwupdmgr "${MOCK}/fwupdmgr" "$@"; }
@@ -92,6 +95,18 @@ new_case blocked 5; export MOCK_BLOCK=1
 rc=0; upgrade --mode security || rc=$?
 [ "${rc}" = 2 ] || fail "blocked upgrade should exit 2, got ${rc}"
 expect outcome blocked; assert_not_contains "${MOCK_LOG}" "upgrade --refresh"
+
+# --- a probe that fails stops the run too, without publishing credentials -------------
+new_case probefail 5; export MOCK_PROBE_FAIL=1
+rc=0; upgrade --mode security || rc=$?
+[ "${rc}" = 1 ] || fail "a failed probe should exit 1, got ${rc}"
+expect outcome failed; assert_not_contains "${MOCK_LOG}" "upgrade --refresh"
+assert_contains "${STATE}/state.json" "repo.invalid"
+assert_not_contains "${STATE}/state.json" "pw-probe"
+new_case nodnf 5
+rc=0; upgrade --mode security --dnf "${MOCK}/no-such-dnf" || rc=$?
+[ "${rc}" = 1 ] || fail "a missing dnf should exit 1, got ${rc}"
+expect outcome failed
 
 # --- a failing upgrade is recorded with the tail of dnf's output ----------------------
 new_case failed 5; export MOCK_FAIL=1
@@ -220,7 +235,42 @@ logged 'len(r) == 2 and r[0]["rating"] == "routine" and r[1]["rating"] == "unkno
 logged 'any("metadata unavailable" in e for e in r[1]["errors"])'
 python3 "${HU}" --state-dir "${STATE}" upgrade --dnf "${MOCK}/dnf-unsure" --rpm "${MOCK}/rpm" --mode security >/dev/null
 logged 'len(r) == 3 and "needs-restarting exited 5" in r[2]["errors"][0]'
-[ "$(stat -c %a "${STATE}/ratings.jsonl")" = 644 ] || fail "ratings log is not world-readable"
+[ "$(stat -c %a "${STATE}/ratings.jsonl")" = 600 ] || fail "ratings log is not owner-only"
+
+# --- credentials in dnf errors never reach the history, state or output -----------------
+# The fake values are assembled at run time so no secret-shaped text is tracked.
+new_case secrets 8
+TOKEN="ghp_$(printf 'a%.0s' {1..36})"
+cat >"${CASE}/dnf" <<LEAK
+#!/usr/bin/env bash
+if [ "\$1" = advisory ]; then
+  echo "cannot load https://alice:pw-userinfo@repo.invalid/r?auth=pw-query" >&2
+  echo "cannot load https://${TOKEN}@repo.invalid/r" >&2
+  echo "Authorization: Bearer pw-bearer-value password=pw-named-value ${TOKEN}" >&2
+  exit 1
+fi
+exec "${MOCK}/dnf" "\$@"
+LEAK
+chmod +x "${CASE}/dnf"
+export MOCK_REBOOT=1
+upgrade --mode security --dnf "${CASE}/dnf" >"${CASE}/out" 2>&1
+logged 'r[0]["rating"] == "unknown" and any("repo.invalid" in e for e in r[0]["errors"])'
+for leak in pw-userinfo pw-query pw-bearer-value pw-named-value "${TOKEN}"; do
+  for file in "${STATE}/ratings.jsonl" "${STATE}/state.json" "${CASE}/out"; do
+    assert_not_contains "${file}" "${leak}"
+  done
+done
+
+new_case failsecret 5; export MOCK_FAIL=1
+sed 's#Transaction failed: disk full#Transaction failed: https://bob:pw-upgrade@repo.invalid/x#' "${MOCK}/dnf" >"${CASE}/dnf"
+chmod +x "${CASE}/dnf"
+upgrade --mode security --dnf "${CASE}/dnf" || true
+expect outcome failed; assert_not_contains "${STATE}/state.json" "pw-upgrade"
+
+# a history left world-readable by an older version is tightened even with nothing to rate
+new_case oldmode 0; mkdir -p "${STATE}"; : >"${STATE}/ratings.jsonl"; chmod 644 "${STATE}/ratings.jsonl"
+upgrade --mode security >/dev/null
+[ "$(stat -c %a "${STATE}/ratings.jsonl")" = 600 ] || fail "an old world-readable history was not tightened"
 
 new_case unlogged 8; export MOCK_REBOOT=1; mkdir -p "${STATE}/ratings.jsonl"   # an unwritable log
 upgrade --mode security >/dev/null 2>"${CASE}/err" || fail "a logging failure failed the update"
