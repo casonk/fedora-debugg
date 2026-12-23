@@ -20,6 +20,9 @@ cat >"${MOCK}/dnf" <<'DNF'
 echo "$*" >>"${MOCK_LOG}"
 case "$1" in
   update)
+    if [ "${MOCK_PROBE_FAIL:-0}" = 1 ]; then
+      echo "Failed to download metadata from https://user:pw-probe@repo.invalid/x"; exit 1
+    fi
     if [ "${MOCK_BLOCK:-0}" = 1 ]; then
       echo "Problem: installed package ttyd-1.7.7-7.fc43.x86_64 requires libwebsockets.so.20()(64bit), but none of the providers can be installed"
       exit 1
@@ -64,7 +67,7 @@ new_case() {  # new_case NAME PENDING
   CASE="${TMP_DIR}/$1"; mkdir -p "${CASE}"
   export MOCK_LOG="${CASE}/dnf.log" MOCK_PENDING_FILE="${CASE}/pending" STATE="${CASE}/state"
   echo "$2" >"${MOCK_PENDING_FILE}"; : >"${MOCK_LOG}"
-  unset MOCK_BLOCK MOCK_FAIL MOCK_REBOOT MOCK_FW FEDORA_DEBUGG_LOAD
+  unset MOCK_PROBE_FAIL MOCK_BLOCK MOCK_FAIL MOCK_REBOOT MOCK_FW FEDORA_DEBUGG_LOAD
   unset MOCK_URGENT_PENDING MOCK_URGENT_INSTALLED MOCK_ADVISORY_FAIL MOCK_RPM_ROWS MOCK_SEVERITY
 }
 upgrade() { python3 "${HU}" --state-dir "${STATE}" upgrade --dnf "${MOCK}/dnf" --rpm "${MOCK}/rpm" --fwupdmgr "${MOCK}/fwupdmgr" "$@"; }
@@ -92,6 +95,18 @@ new_case blocked 5; export MOCK_BLOCK=1
 rc=0; upgrade --mode security || rc=$?
 [ "${rc}" = 2 ] || fail "blocked upgrade should exit 2, got ${rc}"
 expect outcome blocked; assert_not_contains "${MOCK_LOG}" "upgrade --refresh"
+
+# --- a probe that fails stops the run too, without publishing credentials -------------
+new_case probefail 5; export MOCK_PROBE_FAIL=1
+rc=0; upgrade --mode security || rc=$?
+[ "${rc}" = 1 ] || fail "a failed probe should exit 1, got ${rc}"
+expect outcome failed; assert_not_contains "${MOCK_LOG}" "upgrade --refresh"
+assert_contains "${STATE}/state.json" "repo.invalid"
+assert_not_contains "${STATE}/state.json" "pw-probe"
+new_case nodnf 5
+rc=0; upgrade --mode security --dnf "${MOCK}/no-such-dnf" || rc=$?
+[ "${rc}" = 1 ] || fail "a missing dnf should exit 1, got ${rc}"
+expect outcome failed
 
 # --- a failing upgrade is recorded with the tail of dnf's output ----------------------
 new_case failed 5; export MOCK_FAIL=1

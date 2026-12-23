@@ -72,4 +72,38 @@ assert_contains "${TMP_DIR}/blocked.txt" './scripts/generate_dnf_rebuild_fix.sh 
 assert_file_exists "${TMP_DIR}/report.md"
 assert_contains "${TMP_DIR}/report.md" 'Blocked package: `ttyd-1.7.7-7.fc43.x86_64`'
 
+# Case 3: pending updates declined by --assumeno exit 1 but are a successful probe.
+cat >"${MOCK_BIN}/dnf-pending" <<'EOF'
+#!/usr/bin/env bash
+echo "Upgrading:"
+echo " bash x86_64 5.3-1.fc43 updates"
+echo "Operation aborted by the user." >&2
+exit 1
+EOF
+# Cases 4-6: a probe that fails is neither clean (0) nor blocked (1).
+cat >"${MOCK_BIN}/dnf-failed" <<'EOF'
+#!/usr/bin/env bash
+echo "Failed to download metadata for repo 'updates'" >&2
+exit 1
+EOF
+cat >"${MOCK_BIN}/dnf-crashed" <<'EOF'
+#!/usr/bin/env bash
+exit 139
+EOF
+chmod +x "${MOCK_BIN}/dnf-pending" "${MOCK_BIN}/dnf-failed" "${MOCK_BIN}/dnf-crashed"
+
+probe() {  # probe DNF EXPECTED-STATUS
+  local rc=0
+  "${ROOT_DIR}/scripts/detect_dnf_upgrade_blockers.sh" \
+    --dnf "$1" --rpm "${MOCK_BIN}/rpm-stub" >"${TMP_DIR}/probe.txt" || rc=$?
+  [ "${rc}" -eq "$2" ] || fail "$(basename "$1"): expected exit $2, got ${rc}"
+}
+probe "${MOCK_BIN}/dnf-pending" 0
+assert_contains "${TMP_DIR}/probe.txt" "No soname-bump upgrade blockers detected."
+for broken in dnf-failed dnf-crashed dnf-missing; do
+  probe "${MOCK_BIN}/${broken}" 2
+  assert_contains "${TMP_DIR}/probe.txt" "Probe failed"
+  assert_not_contains "${TMP_DIR}/probe.txt" "No soname-bump upgrade blockers detected."
+done
+
 echo "OK"

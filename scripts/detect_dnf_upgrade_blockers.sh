@@ -30,7 +30,8 @@ Options:
   --rpm <path>      Override the rpm binary (used by tests).
   --help            Show this help message.
 
-Exit status: 0 if no blockers were found, 1 if one or more were found.
+Exit status: 0 if no blockers were found, 1 if one or more were found, 2 if the
+probe itself failed (dnf missing or broken), so nothing is known either way.
 EOF
 }
 
@@ -63,7 +64,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-dnf_output="$("${DNF_BIN}" update --refresh --assumeno 2>&1)"
+# C locale: the messages matched below must not be translated.
+dnf_output="$(LC_ALL=C.UTF-8 "${DNF_BIN}" update --refresh --assumeno 2>&1)"
 dnf_status=$?
 
 mapfile -t problem_lines < <(
@@ -72,17 +74,25 @@ mapfile -t problem_lines < <(
     || true
 )
 
+# dnf exits 0 with nothing to do, and 1 when --assumeno declines a resolved
+# transaction. Any other outcome without a parsed blocker is a failed probe.
+probe_failed=0
+if [ "${#problem_lines[@]}" -eq 0 ] && [ "${dnf_status}" -ne 0 ]; then
+  if [ "${dnf_status}" -ne 1 ] || [[ "${dnf_output}" != *"Operation aborted by the user."* ]]; then
+    probe_failed=1
+  fi
+fi
+
 report="$(mktemp)"
 {
   printf '# DNF Upgrade Blocker Report\n\n'
   printf 'Generated: %s\n\n' "$(date --iso-8601=seconds)"
 
-  if [ "${#problem_lines[@]}" -eq 0 ]; then
+  if [ "${probe_failed}" -eq 1 ]; then
+    printf 'Probe failed: `dnf update --refresh --assumeno` exited %s; raw output:\n\n```\n%s\n```\n' \
+      "${dnf_status}" "${dnf_output}"
+  elif [ "${#problem_lines[@]}" -eq 0 ]; then
     printf 'No soname-bump upgrade blockers detected.\n'
-    if [ "${dnf_status}" -ne 0 ]; then
-      printf '\n`dnf update --refresh --assumeno` exited non-zero (%s) for an unrelated reason; raw output:\n\n```\n%s\n```\n' \
-        "${dnf_status}" "${dnf_output}"
-    fi
   else
     printf 'Found %d blocked package/capability pair(s):\n\n' "${#problem_lines[@]}"
     for line in "${problem_lines[@]}"; do
@@ -116,4 +126,5 @@ if [ -n "${OUTPUT_FILE}" ]; then
 fi
 rm -f "${report}"
 
+[ "${probe_failed}" -eq 0 ] || exit 2
 [ "${#problem_lines[@]}" -eq 0 ]

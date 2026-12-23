@@ -314,6 +314,12 @@ def _upgrade(args: argparse.Namespace, state_dir: Path) -> int:
         save_state(state_dir, state)
         print("blocked: a dependency conflict prevents the upgrade")
         return 2
+    if blockers.returncode != 0:  # the probe could not tell: never upgrade on a guess
+        state.update(outcome="failed", detail=tail(blockers.stdout + blockers.stderr, 14), upgraded=0)
+        save_state(state_dir, state)
+        print(f"failed: the blocker probe exited {blockers.returncode}")
+        return 1
+
     pending_advisories = query_advisories(args.dnf, "--updates")
     before = count_pending(args.dnf)
     cmd = [args.dnf, "upgrade", "--refresh", "-y"] + (["--security"] if mode == "security" else [])

@@ -4,6 +4,7 @@ All notable changes to `fedora-debugg` are documented here.
 
 ## Unreleased
 
+- Fixed: a failed DNF blocker check (DNF missing or erroring) was treated as "no blockers" and the unattended upgrade went ahead; it now stops and is alerted as a failed upgrade.
 - Fixed: DNF and RPM errors are redacted before being stored or alerted, and `ratings.jsonl` is now owner-only (an existing world-readable one is tightened on the next run).
 - Added a GPU fan curve service (`scripts/install_gpu_fan.sh`, `scripts/fedora-debugg-gpu-fan`): holds the NVIDIA fans to a configurable curve that reaches 100% by 80 C, gives them back to the driver on any stop, and `--test` spins each fan up alone to find one that does not turn.
 - The host updater logs every reboot rating to `ratings.jsonl`, with the package versions, advisories at every severity and any query errors, so requirements that could not be rated can be classified later.
