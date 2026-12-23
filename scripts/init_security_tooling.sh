@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -u -o pipefail
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -155,7 +155,9 @@ main() {
     fi
     echo "Initializing AIDE database"
     run_cmd aide --init
-    activate_aide_database
+    if [ "${DRY_RUN}" -eq 0 ]; then
+      activate_aide_database
+    fi
   else
     echo "Skipping AIDE initialization."
   fi

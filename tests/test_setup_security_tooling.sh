@@ -46,3 +46,13 @@ assert_contains "${OUTPUT_FILE}" "Repairing Lynis functions ownership"
 assert_contains "${DNF_ARGS_FILE}" "--installroot ${ALT_ROOT}"
 assert_contains "${DNF_ARGS_FILE}" "clamav-update"
 assert_contains "${CHOWN_ARGS_FILE}" "0:0 ${ALT_ROOT}/usr/share/lynis/include/functions"
+
+# a failed package install stops the run with a non-zero status
+printf '#!/usr/bin/env bash\nexit 1\n' >"${MOCK_BIN}/dnf"
+rm -f "${CHOWN_ARGS_FILE}"
+rc=0
+CHOWN_ARGS_FILE="${CHOWN_ARGS_FILE}" PATH="${MOCK_BIN}:${PATH}" \
+  "${ROOT_DIR}/scripts/setup_security_tooling.sh" --root "${ALT_ROOT}" >"${OUTPUT_FILE}" 2>&1 || rc=$?
+[ "${rc}" -ne 0 ] || fail "a failed dnf install exited 0"
+assert_not_contains "${OUTPUT_FILE}" "setup completed"
+assert_file_not_exists "${CHOWN_ARGS_FILE}"

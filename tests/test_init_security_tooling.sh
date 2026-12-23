@@ -52,3 +52,19 @@ assert_contains "${OUTPUT_FILE}" "Activated AIDE database: ${ALT_ROOT}/var/lib/a
 assert_contains "${OUTPUT_FILE}" "OpenSCAP datastream present: ${ALT_ROOT}/usr/share/xml/scap/ssg/content/ssg-fedora-ds.xml"
 assert_file_exists "${ALT_ROOT}/var/lib/aide/aide.db.gz"
 assert_file_not_exists "${ALT_ROOT}/var/lib/aide/aide.db.new.gz"
+
+# a failed signature refresh or database initialization is a failure, not a completed run
+init() { PATH="${MOCK_BIN}:${PATH}" "${ROOT_DIR}/scripts/init_security_tooling.sh" --root "${ALT_ROOT}" "$@" >"${OUTPUT_FILE}" 2>&1; }
+printf '#!/usr/bin/env bash\nexit 1\n' >"${MOCK_BIN}/freshclam"
+rc=0; init --skip-aide-init || rc=$?
+[ "${rc}" -ne 0 ] || fail "a failed freshclam exited 0"
+assert_not_contains "${OUTPUT_FILE}" "initialization completed"
+printf '#!/usr/bin/env bash\nexit 1\n' >"${MOCK_BIN}/aide"
+rc=0; init --skip-freshclam || rc=$?   # an older active database must not hide the failure
+[ "${rc}" -ne 0 ] || fail "a failed aide --init exited 0"
+assert_not_contains "${OUTPUT_FILE}" "initialization completed"
+
+# a dry run on a host without a database changes nothing and still succeeds
+rm -f "${ALT_ROOT}/var/lib/aide/aide.db.gz"
+init --dry-run || fail "dry run failed"
+assert_contains "${OUTPUT_FILE}" "DRY-RUN: aide --init"
