@@ -17,11 +17,6 @@ Mark items `[x]` when complete and move them to Done.
   or exits nonzero; `_upgrade` treats only status 1 as blocked and proceeds with the unattended upgrade
   (`scripts/host_update.py:278-286`). Preserve a distinct probe-error status, stop the upgrade on any unexpected status,
   and test missing/failed DNF separately from a clean no-blocker result.
-- [ ] [bug-sweep:2026-11-29] **Medium — redact and protect reboot-rating error history.**
-  Raw DNF/RPM error strings are written to `ratings.jsonl` and the file is forced to mode 0644
-  (`scripts/host_update.py:166-241`); an authenticated repository URL in a synthetic error is retained verbatim, exposing
-  credentials to other local users. Apply the portfolio secret redactor (or store structured safe error metadata), use
-  owner-only mode, and test credential-bearing URLs and token-shaped stderr.
 - [ ] [manual:2026-11-27] Classify unrated reboot requirements after the fact: once `ratings.jsonl` has `unknown` or advisory-less records, look their logged versions up again, append the result as a new record (never rewrite the original), and report how often waiting two days was the wrong call.
 - [ ] [manual:2026-10-15] **Ask GitHub Support to purge pre-rewrite commits** — this
   repository's published history was rewritten (most recently on 2026-10-15,
@@ -48,6 +43,8 @@ Mark items `[x]` when complete and move them to Done.
 - [ ] [manual:2026-06-19] Start CI pipeline hardening from the live `weekly-blog-agentic` cutover: use the new deploy-key boundary as the baseline pattern, then design the next step for `ci-repair-agentic.service` around either fine-grained token auth, per-repo deploy-key fan-out, or a dedicated machine identity.
 
 ## Done
+
+- [x] [bug-sweep:2026-11-29] **Medium — reboot-rating error history leaked credentials.** dnf/rpm output is redacted before it is stored, and `ratings.jsonl` is mode 0600 (existing files are tightened).
 
 - [x] [manual:2026-10-18] **Enable XMP** — decided against (2026-10-18): the machine is remote and run for endurance; keep JEDEC 2666 MT/s on non-ECC memory. Reasoning in `docs/tuning-log.md`.
 

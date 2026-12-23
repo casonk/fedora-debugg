@@ -276,7 +276,7 @@ Later updates do not push a routine date back, an urgent update brings it forwar
 requirement. `--urgent-severities` on the `upgrade` subcommand changes the threshold.
 
 **Rating history.** Each time the upgrade job rates a requirement it appends one JSON line to
-`/var/lib/fedora-debugg/host-update/ratings.jsonl` (world-readable, never rewritten): the time, mode and
+`/var/lib/fedora-debugg/host-update/ratings.jsonl` (root-only, mode 0600, never rewritten; recognised credentials in errors are redacted): the time, mode and
 running kernel, the rating, each package that needs the reboot with the versions installed since boot, their
 advisories at every severity (`source` says whether the advisory was pending before the upgrade or matches an
 installed version), and any query errors. `errors` explains an `unknown` rating; a `routine` package with no
